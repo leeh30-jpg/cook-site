@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Gathered — Family recipes and the stories behind them",
+  title: "Gathered — Create and share your cookbook",
   description:
-    "Keep family recipes close to the people and memories behind them. Create a family recipe book to print and share around your table.",
+    "Create a personal cookbook from your own recipes, publish it for other home cooks, and explore options for a printed copy.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

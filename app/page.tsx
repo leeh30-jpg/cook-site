@@ -39,41 +39,54 @@ type Recipe = {
   familyPlan: FamilyPhase[];
 };
 
-type FamilyMemory = {
+type CookbookRecipe = {
   id: string;
   title: string;
   cuisine: Cuisine;
-  relative: string;
-  relationship: string;
   story: string;
   ingredients: string[];
   directions: string[];
 };
 
-const familyMemoryStorageKey = "table-stories-family-book";
-const familyMemoryUnavailable = "gathered-storage-unavailable";
-const familyMemoryUpdatedEvent = "gathered-family-book-updated";
+type Cookbook = {
+  title: string;
+  author: string;
+  published: boolean;
+  recipes: CookbookRecipe[];
+};
 
-function subscribeToFamilyBook(onChange: () => void) {
+const cookbookStorageKey = "gathered-cookbook-v1";
+const cookbookUnavailable = "gathered-cookbook-storage-unavailable";
+const cookbookUpdatedEvent = "gathered-cookbook-updated";
+
+function subscribeToCookbook(onChange: () => void) {
   window.addEventListener("storage", onChange);
-  window.addEventListener(familyMemoryUpdatedEvent, onChange);
+  window.addEventListener(cookbookUpdatedEvent, onChange);
 
   return () => {
     window.removeEventListener("storage", onChange);
-    window.removeEventListener(familyMemoryUpdatedEvent, onChange);
+    window.removeEventListener(cookbookUpdatedEvent, onChange);
   };
 }
 
-function getFamilyBookSnapshot() {
+function getCookbookSnapshot() {
   try {
-    return window.localStorage.getItem(familyMemoryStorageKey) ?? "";
+    return window.localStorage.getItem(cookbookStorageKey) ?? "";
   } catch {
-    return familyMemoryUnavailable;
+    return cookbookUnavailable;
   }
 }
 
-function getServerFamilyBookSnapshot() {
+function getServerCookbookSnapshot() {
   return "";
+}
+
+function getNextRecipeId(recipes: CookbookRecipe[]) {
+  let sequence = recipes.length + 1;
+  while (recipes.some((recipe) => recipe.id === `recipe-${sequence}`)) {
+    sequence += 1;
+  }
+  return `recipe-${sequence}`;
 }
 
 const recipes: Recipe[] = [
@@ -896,14 +909,6 @@ const recipes: Recipe[] = [
 
 const categories = ["Quick & easy", "Comfort food", "Street food"];
 
-function getFamilyTeamSize(recipe: Recipe) {
-  return Math.max(
-    ...recipe.familyPlan.flatMap((phase) =>
-      phase.people.map((person) => person.number),
-    ),
-  );
-}
-
 function SearchIcon() {
   return (
     <svg
@@ -935,85 +940,275 @@ function ArrowIcon() {
   );
 }
 
-function ClockIcon() {
+function isCookbookRecipe(value: unknown): value is CookbookRecipe {
+  if (typeof value !== "object" || value === null) return false;
+
+  const recipe = value as Record<string, unknown>;
+
   return (
-    <svg
-      aria-hidden="true"
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth="1.7"
-    >
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7v5l3.2 2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    typeof recipe.id === "string" &&
+    typeof recipe.title === "string" &&
+    (recipe.cuisine === "Korean" || recipe.cuisine === "Italian") &&
+    typeof recipe.story === "string" &&
+    Array.isArray(recipe.ingredients) &&
+    recipe.ingredients.every((item) => typeof item === "string") &&
+    Array.isArray(recipe.directions) &&
+    recipe.directions.every((item) => typeof item === "string")
   );
 }
 
-function isFamilyMemory(value: unknown): value is FamilyMemory {
+function isCookbook(value: unknown): value is Cookbook {
   if (typeof value !== "object" || value === null) return false;
 
-  const memory = value as Record<string, unknown>;
+  const cookbook = value as Record<string, unknown>;
 
   return (
-    typeof memory.id === "string" &&
-    typeof memory.title === "string" &&
-    (memory.cuisine === "Korean" || memory.cuisine === "Italian") &&
-    typeof memory.relative === "string" &&
-    typeof memory.relationship === "string" &&
-    typeof memory.story === "string" &&
-    Array.isArray(memory.ingredients) &&
-    memory.ingredients.every((item) => typeof item === "string") &&
-    Array.isArray(memory.directions) &&
-    memory.directions.every((item) => typeof item === "string")
+    typeof cookbook.title === "string" &&
+    typeof cookbook.author === "string" &&
+    typeof cookbook.published === "boolean" &&
+    Array.isArray(cookbook.recipes) &&
+    cookbook.recipes.every(isCookbookRecipe)
+  );
+}
+
+function recipeToCookbookPage(recipe: Recipe): CookbookRecipe {
+  return {
+    id: recipe.id,
+    title: recipe.title,
+    cuisine: recipe.cuisine,
+    story: recipe.description,
+    ingredients: recipe.ingredients,
+    directions: recipe.familyPlan.flatMap((phase) => [
+      phase.title,
+      ...phase.people.map(
+        (person) =>
+          `Person ${person.number} — ${person.title}: ${person.steps.join(" ")}`,
+      ),
+      `Bring everyone together: ${phase.combine}`,
+    ]),
+  };
+}
+
+function CookbookReader({
+  title,
+  author,
+  recipes,
+  editable = false,
+  onEditRecipe,
+  onRemoveRecipe,
+}: {
+  title: string;
+  author: string;
+  recipes: CookbookRecipe[];
+  editable?: boolean;
+  onEditRecipe?: (id: string) => void;
+  onRemoveRecipe?: (id: string) => void;
+}) {
+  const [spreadIndex, setSpreadIndex] = useState(0);
+  const recipeSpreadCount = Math.max(1, Math.ceil(recipes.length / 2));
+  const currentSpread = Math.min(spreadIndex, recipeSpreadCount);
+  const firstRecipeIndex = (currentSpread - 1) * 2;
+  const firstRecipe = recipes[firstRecipeIndex];
+  const secondRecipe = recipes[firstRecipeIndex + 1];
+
+  function renderRecipePage(recipe: CookbookRecipe | undefined, index: number) {
+    if (!recipe) {
+      return (
+        <article className="cookbook-page cookbook-page-empty" key="waiting-page">
+          <span aria-hidden="true">✳</span>
+          <p>There&apos;s room for another recipe.</p>
+        </article>
+      );
+    }
+
+    return (
+      <article className="cookbook-page cookbook-recipe-page" key={recipe.id}>
+        <div className="cookbook-page-kicker">
+          <span>{recipe.cuisine} · RECIPE {String(index + 1).padStart(2, "0")}</span>
+          <span>{String(index + 1).padStart(2, "0")}</span>
+        </div>
+        <h3>{recipe.title}</h3>
+        {recipe.story && <p className="cookbook-page-story">{recipe.story}</p>}
+        <div className="cookbook-page-recipe-content">
+          <section>
+            <h4>Ingredients</h4>
+            <ul>
+              {recipe.ingredients.map((ingredient, ingredientIndex) => (
+                <li key={`${ingredient}-${ingredientIndex}`}>{ingredient}</li>
+              ))}
+            </ul>
+          </section>
+          <section>
+            <h4>Directions</h4>
+            <ol>
+              {recipe.directions.map((direction, directionIndex) => (
+                <li key={`${direction}-${directionIndex}`}>{direction}</li>
+              ))}
+            </ol>
+          </section>
+        </div>
+        {editable && (
+          <div className="cookbook-page-actions">
+            <button onClick={() => onEditRecipe?.(recipe.id)} type="button">
+              Edit recipe
+            </button>
+            <button onClick={() => onRemoveRecipe?.(recipe.id)} type="button">
+              Remove
+            </button>
+          </div>
+        )}
+        <span className="cookbook-page-number">{index + 1}</span>
+      </article>
+    );
+  }
+
+  return (
+    <div className="cookbook-reader">
+      <div aria-label={`${title}, cookbook preview`} className="cookbook-open-book">
+        {currentSpread === 0 ? (
+          <>
+            <article className="cookbook-page cookbook-cover-page">
+              <div className="cookbook-cover-border">
+                <span>GATHERED · COOKBOOK</span>
+                <strong>{title}</strong>
+                <small>{author ? `By ${author}` : "A collection from your kitchen"}</small>
+                <span className="cookbook-cover-flower" aria-hidden="true">✳</span>
+                <span className="cookbook-cover-count">
+                  {recipes.length} {recipes.length === 1 ? "recipe" : "recipes"}
+                </span>
+              </div>
+            </article>
+            <article className="cookbook-page cookbook-inside-cover">
+              <span className="cookbook-inside-kicker">A COLLECTION OF RECIPES</span>
+              <h3>{title}</h3>
+              <p>
+                Every page is another dish to cook, share, and make your own.
+              </p>
+              <span className="cookbook-inside-flower" aria-hidden="true">✳</span>
+            </article>
+          </>
+        ) : (
+          <>
+            {renderRecipePage(firstRecipe, firstRecipeIndex)}
+            {renderRecipePage(secondRecipe, firstRecipeIndex + 1)}
+          </>
+        )}
+      </div>
+      <div aria-label="Cookbook page navigation" className="cookbook-reader-controls">
+        <button
+          disabled={currentSpread === 0}
+          onClick={() => setSpreadIndex((current) => Math.max(0, current - 1))}
+          type="button"
+        >
+          <span aria-hidden="true">←</span> Previous
+        </button>
+        <span aria-live="polite">
+          {currentSpread === 0
+            ? `Cover · ${recipes.length} ${recipes.length === 1 ? "recipe" : "recipes"}`
+            : `Pages ${firstRecipeIndex + 1}–${Math.min(firstRecipeIndex + 2, recipes.length)} of ${recipes.length}`}
+        </span>
+        <button
+          disabled={currentSpread === recipeSpreadCount}
+          onClick={() =>
+            setSpreadIndex((current) => Math.min(recipeSpreadCount, current + 1))
+          }
+          type="button"
+        >
+          {currentSpread === 0 ? "Open book" : "Next spread"}{" "}
+          <span aria-hidden="true">→</span>
+        </button>
+      </div>
+    </div>
   );
 }
 
 export default function Home() {
   const [cuisine, setCuisine] = useState<Cuisine>("Korean");
+  const [selectedBookCuisine, setSelectedBookCuisine] = useState<Cuisine | null>(
+    null,
+  );
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All recipes");
-  const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null);
-  const [temporaryMemories, setTemporaryMemories] = useState<FamilyMemory[]>([]);
+  const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
+  const [temporaryRecipes, setTemporaryRecipes] = useState<CookbookRecipe[]>([]);
   const [bookMessage, setBookMessage] = useState("");
   const [storageMessage, setStorageMessage] = useState("");
-  const familyBookSnapshot = useSyncExternalStore(
-    subscribeToFamilyBook,
-    getFamilyBookSnapshot,
-    getServerFamilyBookSnapshot,
+  const [isPublishedBookOpen, setIsPublishedBookOpen] = useState(false);
+  const [isPrintOptionsOpen, setIsPrintOptionsOpen] = useState(false);
+  const [printFormat, setPrintFormat] = useState("Softcover");
+  const [printQuantity, setPrintQuantity] = useState("1");
+  const cookbookSnapshot = useSyncExternalStore(
+    subscribeToCookbook,
+    getCookbookSnapshot,
+    getServerCookbookSnapshot,
   );
-  const familyBookData = useMemo(() => {
-    if (familyBookSnapshot === familyMemoryUnavailable) {
+  const cookbookData = useMemo(() => {
+    if (cookbookSnapshot === cookbookUnavailable) {
       return {
-        memories: [] as FamilyMemory[],
+        cookbook: {
+          title: "My Family Cookbook",
+          author: "",
+          published: false,
+          recipes: [] as CookbookRecipe[],
+        },
         error:
-          "We couldn't open the saved family book on this device. You can still add recipes for this visit.",
+          "We couldn't open the saved cookbook on this device. You can still add recipes for this visit.",
       };
     }
-    if (!familyBookSnapshot) return { memories: [] as FamilyMemory[], error: "" };
+    if (!cookbookSnapshot) {
+      return {
+        cookbook: {
+          title: "My Family Cookbook",
+          author: "",
+          published: false,
+          recipes: [] as CookbookRecipe[],
+        },
+        error: "",
+      };
+    }
 
     try {
-      const parsed: unknown = JSON.parse(familyBookSnapshot);
-      if (!Array.isArray(parsed) || !parsed.every(isFamilyMemory)) {
+      const parsed: unknown = JSON.parse(cookbookSnapshot);
+      if (!isCookbook(parsed)) {
         return {
-          memories: [] as FamilyMemory[],
+          cookbook: {
+            title: "My Family Cookbook",
+            author: "",
+            published: false,
+            recipes: [] as CookbookRecipe[],
+          },
           error:
-            "We couldn't read the saved family book on this device. You can still add recipes for this visit.",
+            "We couldn't read the saved cookbook on this device. You can still add recipes for this visit.",
         };
       }
 
-      return { memories: parsed, error: "" };
+      return { cookbook: parsed, error: "" };
     } catch {
       return {
-        memories: [] as FamilyMemory[],
+        cookbook: {
+          title: "My Family Cookbook",
+          author: "",
+          published: false,
+          recipes: [] as CookbookRecipe[],
+        },
         error:
-          "We couldn't read the saved family book on this device. You can still add recipes for this visit.",
+          "We couldn't read the saved cookbook on this device. You can still add recipes for this visit.",
       };
     }
-  }, [familyBookSnapshot]);
-  const familyMemories = [...familyBookData.memories, ...temporaryMemories];
-  const visibleStorageMessage = storageMessage || familyBookData.error;
+  }, [cookbookSnapshot]);
+  const cookbook = cookbookData.cookbook;
+  const cookbookRecipes = Array.from(
+    new Map(
+      [...cookbook.recipes, ...temporaryRecipes].map((recipe) => [
+        recipe.id,
+        recipe,
+      ]),
+    ).values(),
+  );
+  const editingRecipe = cookbookRecipes.find(
+    (recipe) => recipe.id === editingRecipeId,
+  );
+  const visibleStorageMessage = storageMessage || cookbookData.error;
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -1050,10 +1245,12 @@ export default function Home() {
   }, [category, cuisine, query]);
 
   useEffect(() => {
-    if (!selectedRecipe) return;
+    if (!isPrintOptionsOpen) return;
 
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setSelectedRecipe(null);
+      if (event.key === "Escape") {
+        setIsPrintOptionsOpen(false);
+      }
     }
 
     document.addEventListener("keydown", closeOnEscape);
@@ -1063,18 +1260,50 @@ export default function Home() {
       document.removeEventListener("keydown", closeOnEscape);
       document.body.style.overflow = "";
     };
-  }, [selectedRecipe]);
+  }, [isPrintOptionsOpen]);
 
-  function addFamilyMemory(event: FormEvent<HTMLFormElement>) {
+  function persistCookbook(nextCookbook: Cookbook) {
+    try {
+      window.localStorage.setItem(
+        cookbookStorageKey,
+        JSON.stringify(nextCookbook),
+      );
+      window.dispatchEvent(new Event(cookbookUpdatedEvent));
+      setTemporaryRecipes([]);
+      setStorageMessage("");
+      return true;
+    } catch {
+      setStorageMessage(
+        "Your latest changes are only saved for this visit because browser storage is unavailable.",
+      );
+      return false;
+    }
+  }
+
+  function saveCookbookDetails(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const nextCookbook = {
+      ...cookbook,
+      title: String(formData.get("cookbook-title")).trim(),
+      author: String(formData.get("cookbook-author")).trim(),
+      published: false,
+      recipes: cookbookRecipes,
+    };
+
+    if (persistCookbook(nextCookbook)) {
+      setBookMessage("Your cookbook details are saved as a draft.");
+    }
+  }
+
+  function addCookbookRecipe(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const submittedCuisine = formData.get("cuisine");
-    const memory: FamilyMemory = {
-      id: `${Date.now()}`,
+    const recipe: CookbookRecipe = {
+      id: editingRecipeId ?? getNextRecipeId(cookbookRecipes),
       title: String(formData.get("recipe-title")).trim(),
       cuisine: submittedCuisine === "Italian" ? "Italian" : "Korean",
-      relative: String(formData.get("relative")).trim(),
-      relationship: String(formData.get("relationship")).trim(),
       story: String(formData.get("story")).trim(),
       ingredients: String(formData.get("ingredients"))
         .split("\n")
@@ -1085,41 +1314,74 @@ export default function Home() {
         .map((item) => item.trim())
         .filter(Boolean),
     };
-    const nextMemories = [...familyMemories, memory];
+    const nextRecipes = editingRecipeId
+      ? cookbookRecipes.map((current) =>
+          current.id === editingRecipeId ? recipe : current,
+        )
+      : [...cookbookRecipes, recipe];
+    const nextCookbook = {
+      ...cookbook,
+      published: false,
+      recipes: nextRecipes,
+    };
 
-    setBookMessage(`${memory.title} has been added to your family book.`);
-    setStorageMessage("");
     event.currentTarget.reset();
 
-    try {
-      window.localStorage.setItem(
-        familyMemoryStorageKey,
-        JSON.stringify(nextMemories),
+    if (persistCookbook(nextCookbook)) {
+      setBookMessage(
+        editingRecipeId
+          ? `${recipe.title} was updated in your cookbook draft.`
+          : `${recipe.title} was added to your cookbook draft.`,
       );
-      window.dispatchEvent(new Event(familyMemoryUpdatedEvent));
-    } catch {
-      setTemporaryMemories((current) => [...current, memory]);
-      setStorageMessage(
-        "This recipe is in your book for now, but this browser couldn't save it on this device.",
+    } else {
+      setTemporaryRecipes((current) => [
+        ...current.filter((item) => item.id !== recipe.id),
+        recipe,
+      ]);
+      setBookMessage(
+        editingRecipeId
+          ? `${recipe.title} was updated for this visit.`
+          : `${recipe.title} was added for this visit.`,
       );
     }
+    setEditingRecipeId(null);
 
-    document.getElementById("family-book")?.scrollIntoView({ behavior: "smooth" });
+    document.getElementById("my-cookbook")?.scrollIntoView({ behavior: "smooth" });
   }
 
-  async function shareFamilyBook() {
-    if (familyMemories.length === 0) return;
+  function publishCookbook() {
+    if (cookbookRecipes.length === 0) return;
+
+    const nextPublishedState = !cookbook.published;
+    if (
+      persistCookbook({
+        ...cookbook,
+        recipes: cookbookRecipes,
+        published: nextPublishedState,
+      })
+    ) {
+      setBookMessage(
+        nextPublishedState
+          ? "Your cookbook is published in this device's public preview."
+          : "Your cookbook is back in drafts and hidden from the public preview.",
+      );
+    }
+  }
+
+  async function shareCookbook() {
+    if (cookbookRecipes.length === 0) return;
 
     const bookText = [
-      "Our family recipe book",
+      cookbook.title,
+      cookbook.author ? `By ${cookbook.author}` : "",
       "",
-      ...familyMemories.flatMap((memory) => [
-        `${memory.title} — ${memory.relative}, ${memory.relationship}`,
-        memory.story,
+      ...cookbookRecipes.flatMap((recipe) => [
+        `${recipe.title} (${recipe.cuisine})`,
+        recipe.story,
         "Ingredients:",
-        ...memory.ingredients.map((item) => `• ${item}`),
+        ...recipe.ingredients.map((item) => `• ${item}`),
         "Directions:",
-        ...memory.directions.map((step, index) => `${index + 1}. ${step}`),
+        ...recipe.directions.map((step, index) => `${index + 1}. ${step}`),
         "",
       ]),
     ].join("\n");
@@ -1127,13 +1389,13 @@ export default function Home() {
     if (navigator.share) {
       try {
         await navigator.share({
-          title: "Our family recipe book",
+          title: cookbook.title,
           text: bookText,
         });
-        setBookMessage("Your family book was shared.");
+        setBookMessage("Your cookbook was shared.");
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
-        setBookMessage("We couldn't share the book. Try printing it instead.");
+        setBookMessage("We couldn't share the cookbook. Try printing it instead.");
       }
       return;
     }
@@ -1141,37 +1403,33 @@ export default function Home() {
     if (navigator.clipboard) {
       try {
         await navigator.clipboard.writeText(bookText);
-        setBookMessage("Your family book was copied so you can share it.");
+        setBookMessage("Your cookbook was copied so you can share it.");
       } catch {
-        setBookMessage("We couldn't copy the book. Try printing it instead.");
+        setBookMessage("We couldn't copy the cookbook. Try printing it instead.");
       }
       return;
     }
 
     setBookMessage(
-      "Sharing isn't available in this browser. You can print your book instead.",
+      "Sharing isn't available in this browser. You can print your cookbook instead.",
     );
   }
 
-  function removeFamilyMemory(id: string) {
-    const remainingMemories = familyBookData.memories.filter(
-      (memory) => memory.id !== id,
-    );
+  function removeCookbookRecipe(id: string) {
+    const remainingRecipes = cookbook.recipes.filter((recipe) => recipe.id !== id);
 
-    try {
-      window.localStorage.setItem(
-        familyMemoryStorageKey,
-        JSON.stringify(remainingMemories),
+    if (
+      persistCookbook({
+        ...cookbook,
+        recipes: remainingRecipes,
+        published: false,
+      })
+    ) {
+      setTemporaryRecipes((current) =>
+        current.filter((recipe) => recipe.id !== id),
       );
-      setTemporaryMemories((current) =>
-        current.filter((memory) => memory.id !== id),
-      );
-      window.dispatchEvent(new Event(familyMemoryUpdatedEvent));
-      setBookMessage("The recipe was removed from your family book.");
-    } catch {
-      setBookMessage(
-        "We couldn't update the saved book on this device. The recipe is still there.",
-      );
+      if (editingRecipeId === id) setEditingRecipeId(null);
+      setBookMessage("The recipe was removed from your cookbook draft.");
     }
   }
 
@@ -1184,103 +1442,89 @@ export default function Home() {
             <span>gathered<span className="memory-brand-period">.</span></span>
           </a>
           <nav aria-label="Main navigation" className="memory-nav">
-            <a href="#family-book">The family book</a>
-            <a href="#recipes">Cook together</a>
-            <a href="#our-story">Our story</a>
+            <a href="#my-cookbook">My cookbook</a>
+            <a href="#published-cookbooks">Discover</a>
+            <a href="#recipes">Recipes</a>
           </nav>
           <a className="memory-header-cta" href="#share-recipe">
-            Add a recipe <span aria-hidden="true">↗</span>
+            Write a recipe <span aria-hidden="true">↗</span>
           </a>
         </div>
       </header>
 
       <section aria-labelledby="hero-title" className="story-hero">
         <div className="story-hero-copy">
-          <p className="memory-eyebrow"><span /> FOOD, FAMILY &amp; THE STORIES WE KEEP</p>
+          <p className="memory-eyebrow">YOUR RECIPES DESERVE THEIR OWN BOOK</p>
           <h1 id="hero-title">
-            A little bit of them,
+            Your recipes.
             <br />
-            in <em>every recipe.</em>
+            Your <em>cookbook.</em>
           </h1>
           <p className="story-hero-description">
-            Gather the recipes you grew up with, the people who made them, and
-            the stories you never want to forget.
+            Bring your recipes together in one beautiful cookbook. Publish it
+            for other home cooks to read, or order a printed copy for your shelf.
           </p>
           <div className="story-hero-actions">
             <a className="memory-primary-button" href="#share-recipe">
-              Add a family recipe <ArrowIcon />
+              Start writing <ArrowIcon />
             </a>
-            <a className="memory-text-link" href="#family-book">
-              Visit the family book <span aria-hidden="true">↓</span>
+            <a className="memory-text-link" href="#published-cookbooks">
+              Explore published books <span aria-hidden="true">↓</span>
             </a>
           </div>
           <p className="story-hero-footnote">
             <span aria-hidden="true">✳</span>
-            Made for the recipes—and the people—worth remembering.
+            Create it. Share it. Keep it on your bookshelf.
           </p>
         </div>
         <div className="story-hero-art">
           <div className="story-photo-frame">
             <Image
-              alt="A plate of Korean gimbap, ready to share around the table"
+              alt="A pan of lasagna ready to become part of a home cook's cookbook"
               className="story-photo"
               fill
               priority
               sizes="(max-width: 760px) 100vw, 50vw"
-              src="/food/gimbap-4.webp"
+              src="/food/grandmas-lasagna-hero-02-FT-RECIPE1222-e0117c061ce74af8b2dfae19d08c91a5.webp"
             />
           </div>
           <div className="story-photo-note">
-            <span className="story-note-kicker">AROUND OUR TABLE</span>
-            <strong>Recipes keep a place for everyone.</strong>
-            <span>One dish. A thousand little memories.</span>
+            <span className="story-note-kicker">YOUR NEXT CHAPTER</span>
+            <strong>A cookbook made entirely yours.</strong>
+            <span>Recipes, gathered in one place.</span>
           </div>
-          <span aria-hidden="true" className="story-photo-stamp">MADE<br />WITH<br />LOVE</span>
+          <span aria-hidden="true" className="story-photo-stamp">WRITE<br />YOUR<br />STORY</span>
           <span aria-hidden="true" className="story-doodle">✳</span>
         </div>
       </section>
 
-      <section aria-label="Why family recipes matter" className="memory-intro" id="our-story">
-        <p className="memory-eyebrow">MORE THAN SOMETHING TO MAKE</p>
+      <section aria-label="Create and publish a cookbook" className="memory-intro" id="our-story">
+        <p className="memory-eyebrow">YOUR KITCHEN, IN YOUR WORDS</p>
         <h2>
-          The handwritten note.
+          One place to create.
           <br />
-          The familiar smell. <em>The stories that come back.</em>
+          A whole table to <em>share it with.</em>
         </h2>
         <p>
-          A family recipe is a way of keeping someone close. Save the little
-          details alongside the ingredients, then pass that page around your
-          table for years to come.
+          Add recipes to a personal cookbook, arrange them into a collection,
+          then publish it for other home cooks to read and make.
         </p>
       </section>
 
-      <section aria-labelledby="family-book-title" className="family-book-section" id="family-book">
+      <section aria-labelledby="family-book-title" className="family-book-section" id="my-cookbook">
         <div className="family-book-heading">
           <div>
-            <p className="memory-eyebrow">A BOOK THAT GROWS WITH YOU</p>
-            <h2 id="family-book-title">Your family recipe book</h2>
+            <p className="memory-eyebrow">YOUR WORKSPACE</p>
+            <h2 id="family-book-title">Build your cookbook</h2>
             <p className="section-description">
-              Every dish has a story. Keep yours together in one place.
+              Collect your recipes here, then publish the whole book when it is ready.
             </p>
           </div>
-          <div className="family-book-actions">
-            <button
-              className="book-action-button"
-              disabled={familyMemories.length === 0}
-              onClick={() => window.print()}
-              type="button"
-            >
-              Print your book
-            </button>
-            <button
-              className="book-action-button book-action-primary"
-              disabled={familyMemories.length === 0}
-              onClick={shareFamilyBook}
-              type="button"
-            >
-              Share your book <span aria-hidden="true">↗</span>
-            </button>
-          </div>
+        </div>
+        <div className="print-book-title">
+          <p>GATHERED · YOUR COOKBOOK</p>
+          <h1>{cookbook.title}</h1>
+          {cookbook.author && <span>By {cookbook.author}</span>}
         </div>
 
         {visibleStorageMessage && (
@@ -1292,130 +1536,163 @@ export default function Home() {
           <p className="book-status" role="status">{bookMessage}</p>
         )}
 
-        {familyMemories.length > 0 ? (
-          <div className="family-memory-grid">
-            {familyMemories.map((memory, index) => (
-              <article className="family-memory-card" key={memory.id}>
-                <div className="family-memory-card-top">
-                  <span>{memory.cuisine} · FAMILY RECIPE {String(index + 1).padStart(2, "0")}</span>
-                  <span aria-hidden="true" className="family-memory-flower">✳</span>
-                </div>
-                <button
-                  aria-label={`Remove ${memory.title} from your family book`}
-                  className="family-memory-remove"
-                  onClick={() => removeFamilyMemory(memory.id)}
-                  type="button"
-                >
-                  Remove recipe
-                </button>
-                <h3>{memory.title}</h3>
-                <p className="family-memory-dedication">
-                  From {memory.relative}, your {memory.relationship.toLowerCase()}
-                </p>
-                <p className="family-memory-story">{memory.story}</p>
-                <div className="family-memory-recipe">
-                  <div>
-                    <h4>What goes in</h4>
-                    <ul>
-                      {memory.ingredients.map((ingredient, ingredientIndex) => (
-                        <li key={`${ingredient}-${ingredientIndex}`}>{ingredient}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <h4>How to make it</h4>
-                    <ol>
-                      {memory.directions.map((direction, directionIndex) => (
-                        <li key={`${direction}-${directionIndex}`}>{direction}</li>
-                      ))}
-                    </ol>
-                  </div>
-                </div>
-              </article>
-            ))}
+        <form className="cookbook-details-form" onSubmit={saveCookbookDetails}>
+          <label>
+            Cookbook title
+            <input
+              defaultValue={cookbook.title}
+              maxLength={70}
+              name="cookbook-title"
+              required
+            />
+          </label>
+          <label>
+            By
+            <input
+              autoComplete="name"
+              defaultValue={cookbook.author}
+              maxLength={60}
+              name="cookbook-author"
+              placeholder="Your name or family name"
+            />
+          </label>
+          <button className="book-action-button" type="submit">
+            Save book details
+          </button>
+        </form>
+
+        <div className="family-book-actions">
+          <span className={`cookbook-status${cookbook.published ? " cookbook-status-published" : ""}`}>
+            <span aria-hidden="true" />
+            {cookbook.published ? "Published preview" : "Private draft"}
+          </span>
+          <div className="cookbook-actions-right">
+            <button
+              className="book-action-button"
+              disabled={cookbookRecipes.length === 0}
+              onClick={() => setIsPrintOptionsOpen(true)}
+              type="button"
+            >
+              Order physical copies
+            </button>
+            <button
+              className="book-action-button"
+              disabled={cookbookRecipes.length === 0}
+              onClick={() => window.print()}
+              type="button"
+            >
+              Print at home
+            </button>
+            <button
+              className="book-action-button"
+              disabled={cookbookRecipes.length === 0}
+              onClick={shareCookbook}
+              type="button"
+            >
+              Share text
+            </button>
+            <button
+              className="book-action-button book-action-primary"
+              disabled={cookbookRecipes.length === 0}
+              onClick={publishCookbook}
+              type="button"
+            >
+              {cookbook.published ? "Unpublish" : "Publish cookbook"}
+            </button>
           </div>
+        </div>
+
+        {cookbookRecipes.length > 0 ? (
+          <CookbookReader
+            author={cookbook.author}
+            editable
+            onEditRecipe={(id) => {
+              setEditingRecipeId(id);
+              document.getElementById("share-recipe")?.scrollIntoView({
+                behavior: "smooth",
+              });
+            }}
+            onRemoveRecipe={removeCookbookRecipe}
+            recipes={cookbookRecipes}
+            title={cookbook.title}
+          />
         ) : (
           <div className="family-book-empty">
             <div aria-hidden="true" className="empty-book-icon">g.</div>
             <div>
-              <h3>Your first family recipe belongs here.</h3>
+              <h3>Your first recipe belongs here.</h3>
               <p>
-                Start with one dish, one person, and the story you want to keep.
+                Add a recipe, give your book a name, and make it your own.
               </p>
             </div>
             <a className="memory-text-link" href="#share-recipe">
-              Write the first page <span aria-hidden="true">↓</span>
+              Add your first recipe <span aria-hidden="true">↓</span>
             </a>
           </div>
         )}
         <p className="book-privacy-note">
-          Your book is saved in this browser on this device. Print a keepsake
-          copy or share the recipe text with your family.
+          Drafts are saved in this browser on this device. Publishing is a
+          local preview until accounts and a shared cookbook service are connected.
         </p>
       </section>
 
       <section aria-labelledby="share-recipe-title" className="share-recipe-section" id="share-recipe">
         <div className="share-recipe-copy">
-          <p className="memory-eyebrow">THE BEST RECIPES COME WITH A STORY</p>
+          <p className="memory-eyebrow">ADD A NEW PAGE</p>
           <h2 id="share-recipe-title">
-            Who taught you
+            Put your
             <br />
-            <em>how to make it?</em>
+            recipe <em>in print.</em>
           </h2>
           <p>
-            Write down the recipe in your own words. Add the memory, the
-            nickname, or the tiny detail that makes it theirs.
+            Add the ingredients and steps the way you make them. Add a note
+            about the dish if there is a story you want readers to know.
           </p>
           <div className="share-recipe-promise">
             <span aria-hidden="true">✳</span>
-            <span>A recipe can be shared. A memory makes it yours.</span>
+            <span>One recipe at a time, your cookbook takes shape.</span>
           </div>
         </div>
-        <form className="family-recipe-form" onSubmit={addFamilyMemory}>
+        <form
+          className="family-recipe-form"
+          key={editingRecipe?.id ?? "new-recipe"}
+          onSubmit={addCookbookRecipe}
+        >
           <div className="form-heading">
-            <span>ADD A PAGE TO YOUR BOOK</span>
-            <h3>Tell us about the recipe</h3>
+            <span>{editingRecipe ? "EDIT YOUR COOKBOOK" : "COOKBOOK RECIPE"}</span>
+            <h3>{editingRecipe ? "Edit recipe" : "Add a recipe"}</h3>
           </div>
           <div className="memory-form-grid">
             <label>
               Recipe name
-              <input autoComplete="off" name="recipe-title" placeholder="Sunday sauce, dumplings..." required />
+              <input
+                autoComplete="off"
+                defaultValue={editingRecipe?.title}
+                name="recipe-title"
+                placeholder="Sunday sauce, dumplings..."
+                required
+              />
             </label>
             <label>
               Cuisine
-              <select defaultValue="Korean" name="cuisine">
+              <select defaultValue={editingRecipe?.cuisine ?? "Korean"} name="cuisine">
                 <option value="Korean">Korean</option>
                 <option value="Italian">Italian</option>
               </select>
             </label>
-            <label>
-              Who made it?
-              <input autoComplete="name" name="relative" placeholder="Their name" required />
-            </label>
-            <label>
-              They are my...
-              <select defaultValue="" name="relationship" required>
-                <option disabled value="">Choose one</option>
-                <option>Grandparent</option>
-                <option>Parent</option>
-                <option>Aunt or uncle</option>
-                <option>Sibling or cousin</option>
-                <option>Friend</option>
-                <option>Other loved one</option>
-              </select>
-            </label>
             <label className="form-field-wide">
-              The story behind this dish
+              A note about this recipe <span>optional</span>
               <textarea
+                defaultValue={editingRecipe?.story}
                 name="story"
-                placeholder="When did they make it? What do you remember most?"
-                required
+                placeholder="What makes this recipe special to you?"
                 rows={3}
               />
             </label>
             <label className="form-field-wide">
               Ingredients <span>one per line</span>
               <textarea
+                defaultValue={editingRecipe?.ingredients.join("\n")}
                 name="ingredients"
                 placeholder={"2 cups of rice\nA little sesame oil\nA pinch of salt"}
                 required
@@ -1425,6 +1702,7 @@ export default function Home() {
             <label className="form-field-wide">
               How to make it <span>one step per line</span>
               <textarea
+                defaultValue={editingRecipe?.directions.join("\n")}
                 name="directions"
                 placeholder={"Wash and cook the rice.\nLet it cool just enough to handle.\nGather everyone to help fill and roll."}
                 required
@@ -1432,128 +1710,202 @@ export default function Home() {
               />
             </label>
           </div>
-          <button className="memory-primary-button form-submit" type="submit">
-            Save to our family book <ArrowIcon />
-          </button>
+          <div className="recipe-form-actions">
+            {editingRecipe && (
+              <button
+                className="book-action-button"
+                onClick={() => setEditingRecipeId(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+            )}
+            <button className="memory-primary-button form-submit" type="submit">
+              {editingRecipe ? "Save recipe changes" : "Add recipe to cookbook"}{" "}
+              <ArrowIcon />
+            </button>
+          </div>
           <p className="form-storage-note">
-            This demo keeps your recipes on this device only. Nothing is
-            uploaded or shared unless you choose to print or share your book.
+            You can edit or remove recipes in your cookbook before publishing.
           </p>
         </form>
+      </section>
+
+      <section aria-labelledby="published-title" className="published-shelf-section" id="published-cookbooks">
+        <div className="published-shelf-heading">
+          <div>
+            <p className="memory-eyebrow">A PLACE FOR EVERYONE&apos;S TABLE</p>
+            <h2 id="published-title">Published cookbooks</h2>
+            <p>Browse a cookbook, discover a new favorite, and make it your own.</p>
+          </div>
+          {cookbook.published && (
+            <span className="published-badge">
+              <span aria-hidden="true" /> Your cookbook is on the shelf
+            </span>
+          )}
+        </div>
+        {cookbook.published && cookbookRecipes.length > 0 ? (
+          isPublishedBookOpen ? (
+            <>
+              <button
+                className="cookbook-shelf-back"
+                onClick={() => setIsPublishedBookOpen(false)}
+                type="button"
+              >
+                <span aria-hidden="true">←</span> Published cookbooks
+              </button>
+              <CookbookReader
+                author={cookbook.author}
+                recipes={cookbookRecipes}
+                title={cookbook.title}
+              />
+            </>
+          ) : (
+            <button
+              aria-label={`Open published cookbook: ${cookbook.title}`}
+              className="published-book-card"
+              onClick={() => setIsPublishedBookOpen(true)}
+              type="button"
+            >
+              <span aria-hidden="true" className="published-book-cover">g.</span>
+              <span className="published-book-copy">
+                <span>COMMUNITY COOKBOOK · {cookbookRecipes.length} {cookbookRecipes.length === 1 ? "RECIPE" : "RECIPES"}</span>
+                <strong>{cookbook.title}</strong>
+                <span>{cookbook.author ? `By ${cookbook.author}` : "A collection from your kitchen"}</span>
+                <span className="published-book-open">Read this cookbook <span aria-hidden="true">↗</span></span>
+              </span>
+            </button>
+          )
+        ) : (
+          <div className="published-empty">
+            <span aria-hidden="true">01</span>
+            <div>
+              <h3>Your cookbook could be someone&apos;s next favorite.</h3>
+              <p>Add a few recipes and publish your book to see its reader preview here.</p>
+            </div>
+            <a className="memory-text-link" href="#my-cookbook">
+              Start your cookbook <span aria-hidden="true">↑</span>
+            </a>
+          </div>
+        )}
+        <p className="publishing-note">
+          Publishing is shown as a local preview here. A shared server and reader accounts
+          are needed to make cookbooks available across devices.
+        </p>
       </section>
 
       <section aria-labelledby="recipes-title" className="recipes-section" id="recipes">
         <div className="recipe-library-intro">
           <div>
-            <p className="memory-eyebrow">A RECIPE TO MAKE TOGETHER</p>
-            <h2 id="recipes-title">Find something for the table.</h2>
+            <p className="memory-eyebrow">COOKBOOKS TO EXPLORE</p>
+            <h2 id="recipes-title">Find a cookbook for your table.</h2>
             <p className="section-description">
-              Try a new favorite together, then add your own family stories to
-              the book.
+              Discover collections from different kitchens, then open a book to read its recipes.
             </p>
           </div>
           <a className="memory-text-link" href="#share-recipe">
             Add your recipe <span aria-hidden="true">↗</span>
           </a>
         </div>
-        <div aria-label="Choose a cuisine" className="cuisine-tabs" role="group">
-          {cuisines.map((item) => {
-            const isActive = cuisine === item;
-            const recipeCount = recipes.filter(
-              (recipe) => recipe.cuisine === item,
-            ).length;
-
-            return (
-              <button
-                aria-pressed={isActive}
-                className={`cuisine-tab${isActive ? " cuisine-tab-active" : ""}`}
-                key={item}
-                onClick={() => {
-                  setCuisine(item);
-                  setCategory("All recipes");
-                  setQuery("");
-                }}
-                type="button"
-              >
-                {item}
-                <span className="cuisine-tab-count">{recipeCount}</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="recipe-library-tools">
-          <div aria-label="Filter recipes by category" className="category-list">
-            {categoryOptions.map((item) => (
-              <button
-                aria-pressed={category === item}
-                className={`category-chip${category === item ? " category-chip-active" : ""}`}
-                key={item}
-                onClick={() => setCategory(item)}
-                type="button"
-              >
-                {item}
-              </button>
-            ))}
-          </div>
-          <label className="search-wrap">
-            <SearchIcon />
-            <span className="sr-only">Search recipes</span>
-            <input
-              autoComplete="off"
-              id="recipe-search"
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={`Search ${cuisine} recipes...`}
-              type="search"
-              value={query}
-            />
-            <kbd>⌘ K</kbd>
-          </label>
-        </div>
-        <p aria-live="polite" className="recipe-count">
-          {visibleRecipes.length} {visibleRecipes.length === 1 ? "recipe" : "recipes"}
-        </p>
-        {visibleRecipes.length > 0 ? (
-          <div className="recipe-grid">
-            {visibleRecipes.map((recipe, index) => (
-              <article className="recipe-card" key={recipe.id}>
-                <div className="recipe-image-wrap">
-                  <Image
-                    alt={recipe.imageAlt}
-                    className="recipe-image"
-                    fill
-                    sizes="(max-width: 680px) 100vw, (max-width: 1000px) 50vw, 33vw"
-                    src={recipe.image}
-                  />
-                  <span className="recipe-category">{recipe.category}</span>
-                </div>
-                <div className="recipe-card-copy">
-                  <div className="recipe-meta">
-                    <span className="recipe-time"><ClockIcon /> {recipe.time}</span>
-                    <span className="recipe-team-size">
-                      {getFamilyTeamSize(recipe)} family cooks
-                    </span>
-                  </div>
-                  <h3>{recipe.title}</h3>
-                  <p>{recipe.description}</p>
+        {selectedBookCuisine ? (
+          <>
+            <button
+              className="cookbook-shelf-back"
+              onClick={() => setSelectedBookCuisine(null)}
+              type="button"
+            >
+              <span aria-hidden="true">←</span> All cookbooks
+            </button>
+            <div className="recipe-library-tools">
+              <div aria-label="Filter recipes by category" className="category-list">
+                {categoryOptions.map((item) => (
                   <button
-                    className="recipe-link"
-                    onClick={() => setSelectedRecipe(recipe)}
+                    aria-pressed={category === item}
+                    className={`category-chip${category === item ? " category-chip-active" : ""}`}
+                    key={item}
+                    onClick={() => setCategory(item)}
                     type="button"
                   >
-                    Cook this together <ArrowIcon />
+                    {item}
                   </button>
-                </div>
-                <span aria-hidden="true" className="recipe-number">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
-              </article>
-            ))}
-          </div>
+                ))}
+              </div>
+              <label className="search-wrap">
+                <SearchIcon />
+                <span className="sr-only">Search recipes</span>
+                <input
+                  autoComplete="off"
+                  id="recipe-search"
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={`Search ${cuisine} recipes...`}
+                  type="search"
+                  value={query}
+                />
+                <kbd>⌘ K</kbd>
+              </label>
+            </div>
+            <p aria-live="polite" className="recipe-count">
+              {visibleRecipes.length} {visibleRecipes.length === 1 ? "recipe" : "recipes"}
+            </p>
+            {visibleRecipes.length > 0 ? (
+              <CookbookReader
+                author="Gathered Kitchen"
+                key={`${cuisine}-${category}-${query}`}
+                recipes={visibleRecipes.map(recipeToCookbookPage)}
+                title={cuisine === "Korean" ? "From Seoul, With Love" : "Sunday at the Table"}
+              />
+            ) : (
+              <div className="empty-state">
+                <span aria-hidden="true">✳</span>
+                <h3>No recipes found just yet.</h3>
+                <p>Try another search or choose a different category.</p>
+              </div>
+            )}
+          </>
         ) : (
-          <div className="empty-state">
-            <span aria-hidden="true">✳</span>
-            <h3>No recipes found just yet.</h3>
-            <p>Try another search or choose a different category.</p>
+          <div aria-label="Cookbooks to discover" className="cookbook-shelf">
+            {cuisines.map((item) => {
+              const bookRecipes = recipes.filter((recipe) => recipe.cuisine === item);
+              const coverRecipe = bookRecipes[0];
+              const title =
+                item === "Korean" ? "From Seoul, With Love" : "Sunday at the Table";
+
+              return (
+                <button
+                  aria-label={`Open ${item} cookbook: ${title}`}
+                  className={`cookbook-shelf-card cookbook-shelf-card-${item.toLowerCase()}`}
+                  key={item}
+                  onClick={() => {
+                    setCuisine(item);
+                    setCategory("All recipes");
+                    setQuery("");
+                    setSelectedBookCuisine(item);
+                  }}
+                  type="button"
+                >
+                  <span className="cookbook-shelf-cover">
+                    <Image
+                      alt=""
+                      className="cookbook-shelf-cover-image"
+                      fill
+                      sizes="(max-width: 700px) 90vw, 35vw"
+                      src={coverRecipe.image}
+                    />
+                    <span className="cookbook-shelf-cover-shade" />
+                    <span className="cookbook-shelf-cover-brand">GATHERED · COOKBOOK</span>
+                    <strong>{title}</strong>
+                    <span className="cookbook-shelf-cover-count">
+                      {bookRecipes.length} recipes
+                    </span>
+                  </span>
+                  <span className="cookbook-shelf-card-copy">
+                    <span>{item} · {bookRecipes.length} RECIPES</span>
+                    <strong>{title}</strong>
+                    <span>Open cookbook <span aria-hidden="true">↗</span></span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </section>
@@ -1563,114 +1915,98 @@ export default function Home() {
           <span aria-hidden="true" className="memory-brand-mark">g.</span>
           <span>gathered<span className="memory-brand-period">.</span></span>
         </a>
-        <p>For the recipes we keep, and the people we keep them for.</p>
+        <p>Create, publish, and keep your recipes in print.</p>
         <a href="#share-recipe">Write a recipe into your book ↑</a>
       </footer>
 
-      {selectedRecipe && (
+      {isPrintOptionsOpen && (
         <div
-          className="modal-backdrop"
+          className="print-order-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelectedRecipe(null);
+            if (event.target === event.currentTarget) {
+              setIsPrintOptionsOpen(false);
+            }
           }}
         >
           <section
-            aria-labelledby="dialog-title"
+            aria-labelledby="print-order-title"
             aria-modal="true"
-            className="recipe-dialog"
+            className="print-order-dialog"
             role="dialog"
           >
             <button
-              aria-label="Close recipe"
+              aria-label="Close print options"
               className="dialog-close"
-              onClick={() => setSelectedRecipe(null)}
+              onClick={() => setIsPrintOptionsOpen(false)}
               type="button"
             >
               ×
             </button>
-            <div className="dialog-image-wrap">
-              <Image
-                alt={selectedRecipe.imageAlt}
-                className="dialog-image"
-                fill
-                priority
-                sizes="(max-width: 700px) 100vw, 40vw"
-                src={selectedRecipe.image}
-              />
-            </div>
-            <div className="dialog-content">
-              <p className="eyebrow">{selectedRecipe.category}</p>
-              <h2 id="dialog-title">{selectedRecipe.title}</h2>
-              <p className="dialog-description">{selectedRecipe.description}</p>
-              <div className="dialog-facts">
-                <span><ClockIcon /> {selectedRecipe.time}</span>
-                <span>{selectedRecipe.servings} servings</span>
-                <span>Best with {getFamilyTeamSize(selectedRecipe)} cooks</span>
-                <span><span aria-hidden="true">★</span> {selectedRecipe.rating}</span>
-              </div>
-              <div className="ingredient-panel">
-                <h3>Gather your ingredients</h3>
-                <p className="recipe-section-note">
-                  Everything you need for {selectedRecipe.servings} servings.
-                </p>
-                <ul className="ingredient-list">
-                  {selectedRecipe.ingredients.map((ingredient) => (
-                    <li key={ingredient}>{ingredient}</li>
-                  ))}
-                </ul>
-              </div>
-              <section
-                aria-labelledby="family-plan-title"
-                className="family-plan-panel"
+            <p className="memory-eyebrow">KEEP IT ON YOUR SHELF</p>
+            <h2 id="print-order-title">Order a physical copy</h2>
+            <p className="print-order-description">
+              Choose the kind of book you would like. Your cookbook has{" "}
+              {cookbookRecipes.length} {cookbookRecipes.length === 1 ? "recipe" : "recipes"} so far.
+            </p>
+            <fieldset className="print-format-options">
+              <legend>Choose a format</legend>
+              {["Softcover", "Hardcover"].map((format) => (
+                <button
+                  aria-pressed={printFormat === format}
+                  className={`print-format-option${printFormat === format ? " print-format-option-active" : ""}`}
+                  key={format}
+                  onClick={() => setPrintFormat(format)}
+                  type="button"
+                >
+                  <span className="print-format-icon" aria-hidden="true">
+                    {format === "Hardcover" ? "▰" : "▱"}
+                  </span>
+                  <span>
+                    <strong>{format}</strong>
+                    <small>{format === "Hardcover" ? "A sturdy keepsake" : "Light and easy to share"}</small>
+                  </span>
+                </button>
+              ))}
+            </fieldset>
+            <label className="print-quantity">
+              Number of copies
+              <select
+                onChange={(event) => setPrintQuantity(event.target.value)}
+                value={printQuantity}
               >
-                <div className="family-plan-heading">
-                  <h3 id="family-plan-title">Cook as a team</h3>
-                  <span>{getFamilyTeamSize(selectedRecipe)} people</span>
-                </div>
-                <p className="recipe-section-note">
-                  Follow your own person-numbered steps. When it&apos;s time to
-                  share your work, look for the <strong>COMBINE NOW</strong>
-                  note.
-                </p>
-                <ol className="family-phase-list">
-                  {selectedRecipe.familyPlan.map((phase, phaseIndex) => (
-                    <li className="family-phase" key={phase.title}>
-                      <div className="family-phase-heading">
-                        <span>
-                          ROUND {String(phaseIndex + 1).padStart(2, "0")}
-                        </span>
-                        <h4>{phase.title}</h4>
-                      </div>
-                      <div className="family-people-grid">
-                        {phase.people.map((person) => (
-                          <article
-                            className="family-person-card"
-                            key={person.number}
-                          >
-                            <span className="family-person-label">
-                              Person {person.number}
-                            </span>
-                            <h5>{person.title}</h5>
-                            <ol>
-                              {person.steps.map((step) => (
-                                <li key={step}>{step}</li>
-                              ))}
-                            </ol>
-                          </article>
-                        ))}
-                      </div>
-                      <div className="combine-callout">
-                        <span>COMBINE NOW</span>
-                        <p>{phase.combine}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </section>
+                <option value="1">1 copy</option>
+                <option value="2">2 copies</option>
+                <option value="5">5 copies</option>
+                <option value="10">10 copies</option>
+              </select>
+            </label>
+            <div className="print-order-summary">
+              <span>{cookbook.title}</span>
+              <strong>{printQuantity} × {printFormat}</strong>
+            </div>
+            <p className="checkout-notice">
+              Checkout and printing fulfillment are not connected yet. No
+              payment will be taken in this preview.
+            </p>
+            <div className="print-order-actions">
+              <button
+                className="memory-primary-button"
+                onClick={() => {
+                  setIsPrintOptionsOpen(false);
+                  window.print();
+                }}
+                type="button"
+              >
+                Print at home
+              </button>
+              <button className="book-action-button" disabled type="button">
+                Checkout coming soon
+              </button>
             </div>
           </section>
         </div>
       )}
+
     </main>
   );
 }
